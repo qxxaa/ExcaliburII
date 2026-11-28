@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import type { AppConfig } from "../src/lib/config"
 import { createLogger } from "../src/lib/logger"
+import { resolveUpstreamPath } from "../src/lib/passthrough"
 import { createServer } from "../src/server"
 
 const baseConfig: AppConfig = {
@@ -13,11 +14,58 @@ const baseConfig: AppConfig = {
   logLevel: "silent",
 }
 
-describe("createServer passthrough contract", () => {
-  test("GET / healthcheck succeeds without authentication", async () => {
+const requestApp = (
+  app: { fetch: (req: Request) => Promise<Response> },
+  path: string,
+  init?: RequestInit,
+): Promise<Response> => app.fetch(new Request(`http://excalibur${path}`, init))
+
+describe("resolveUpstreamPath", () => {
+  test("strips /v1 for root Copilot routes while preserving /v1 on messages and images", () => {
+    expect(resolveUpstreamPath("/v1/models")).toBe("/models")
+    expect(resolveUpstreamPath("/models")).toBe("/models")
+    expect(resolveUpstreamPath("/v1/embeddings")).toBe("/embeddings")
+    expect(resolveUpstreamPath("/embeddings")).toBe("/embeddings")
+    expect(resolveUpstreamPath("/v1/chat/completions")).toBe("/chat/completions")
+    expect(resolveUpstreamPath("/chat/completions")).toBe("/chat/completions")
+    expect(resolveUpstreamPath("/v1/responses")).toBe("/responses")
+    expect(resolveUpstreamPath("/responses")).toBe("/responses")
+    expect(resolveUpstreamPath("/v1/responses/compact")).toBe(
+      "/responses/compact",
+    )
+
+    expect(resolveUpstreamPath("/v1/messages")).toBe("/v1/messages")
+    expect(resolveUpstreamPath("/messages")).toBe("/v1/messages")
+    expect(resolveUpstreamPath("/v1/messages/count_tokens")).toBe(
+      "/v1/messages/count_tokens",
+    )
+    expect(resolveUpstreamPath("/messages/count_tokens")).toBe(
+      "/v1/messages/count_tokens",
+    )
+
+    expect(resolveUpstreamPath("/v1/images/generations")).toBe(
+      "/v1/images/generations",
+    )
+    expect(resolveUpstreamPath("/images/generations")).toBe(
+      "/v1/images/generations",
+    )
+    expect(resolveUpstreamPath("/v1/images/edits")).toBe("/v1/images/edits")
+
+    expect(resolveUpstreamPath("/v1/future/endpoint")).toBe("/future/endpoint")
+    expect(resolveUpstreamPath("/future/endpoint")).toBe("/future/endpoint")
+  })
+})
+
+describe("createServer wildcard passthrough contract", () => {
+  test("GET / healthcheck succeeds without authentication and stays out of request logs", async () => {
+    const infoLogs: string[] = []
     const app = createServer({
       config: baseConfig,
-      logger: createLogger("silent"),
+      logger: {
+        debug: () => {},
+        info: (msg) => infoLogs.push(msg),
+        error: () => {},
+      },
       tokenManager: {
         getCredentials: () => ({
           copilotToken: "tid=jwt",
@@ -25,17 +73,18 @@ describe("createServer passthrough contract", () => {
         }),
         notifyUpstreamAuthFailure: async () => {},
       },
-      fetchImpl: (async () => {
+      fetchImpl: async () => {
         throw new Error("Healthcheck must not call upstream")
-      }),
+      },
     })
 
-    const res = await app.request("/")
+    const res = await requestApp(app, "/")
     expect(res.status).toBe(200)
     expect(await res.text()).toBe("Server running")
+    expect(infoLogs).toEqual([])
   })
 
-  test("enforces API_KEY across all API routes", async () => {
+  test("enforces API_KEY across all non-healthcheck paths and methods", async () => {
     const app = createServer({
       config: baseConfig,
       logger: createLogger("silent"),
@@ -46,12 +95,13 @@ describe("createServer passthrough contract", () => {
         }),
         notifyUpstreamAuthFailure: async () => {},
       },
-      fetchImpl: (async () => {
+      fetchImpl: async () => {
         throw new Error("Unauthorized call must not reach upstream")
-      }),
+      },
     })
 
     const paths: Array<[string, string]> = [
+      ["POST", "/"],
       ["GET", "/models"],
       ["GET", "/v1/models"],
       ["POST", "/embeddings"],
@@ -62,15 +112,17 @@ describe("createServer passthrough contract", () => {
       ["POST", "/v1/responses"],
       ["POST", "/messages"],
       ["POST", "/v1/messages"],
+      ["POST", "/v1/images/generations"],
+      ["GET", "/v1/unknown/future-route"],
     ]
 
     for (const [method, path] of paths) {
-      const res = await app.request(path, { method })
+      const res = await requestApp(app, path, { method })
       expect(res.status).toBe(401)
     }
   })
 
-  test("maps all five route families (and root aliases) to exact upstream Copilot paths without mutating raw bytes", async () => {
+  test("forwards known and arbitrary routes to exact upstream Copilot paths without mutating raw bytes", async () => {
     const seenRequests: Array<{
       url: string
       method: string
@@ -88,9 +140,11 @@ describe("createServer passthrough contract", () => {
         }),
         notifyUpstreamAuthFailure: async () => {},
       },
-      fetchImpl: (async (input, init) => {
+      fetchImpl: async (input, init) => {
         const rawBytes = init?.body
-          ? new Uint8Array(await new Response(init.body as BodyInit).arrayBuffer())
+          ? new Uint8Array(
+              await new Response(init.body as BodyInit).arrayBuffer(),
+            )
           : new Uint8Array()
         seenRequests.push({
           url: String(input),
@@ -102,10 +156,9 @@ describe("createServer passthrough contract", () => {
           status: 200,
           headers: { "content-type": "application/json" },
         })
-      }),
+      },
     })
 
-    // Deliberately include non-JSON / weird whitespace / arbitrary fields to prove zero JSON.parse or mutation
     const weirdRawPayload = new TextEncoder().encode(
       '{  "model" : "claude-sonnet-4-5-20250929", "unparsed_trailing": [1, 2, 3] ,  not-even-valid-json!!!',
     )
@@ -118,7 +171,8 @@ describe("createServer passthrough contract", () => {
       {
         method: "GET",
         inbound: "/v1/models?filter=chat",
-        expectedUpstream: "https://api.individual.githubcopilot.com/models?filter=chat",
+        expectedUpstream:
+          "https://api.individual.githubcopilot.com/models?filter=chat",
       },
       {
         method: "GET",
@@ -132,18 +186,9 @@ describe("createServer passthrough contract", () => {
       },
       {
         method: "POST",
-        inbound: "/embeddings",
-        expectedUpstream: "https://api.individual.githubcopilot.com/embeddings",
-      },
-      {
-        method: "POST",
         inbound: "/v1/chat/completions",
-        expectedUpstream: "https://api.individual.githubcopilot.com/chat/completions",
-      },
-      {
-        method: "POST",
-        inbound: "/chat/completions",
-        expectedUpstream: "https://api.individual.githubcopilot.com/chat/completions",
+        expectedUpstream:
+          "https://api.individual.githubcopilot.com/chat/completions",
       },
       {
         method: "POST",
@@ -152,23 +197,32 @@ describe("createServer passthrough contract", () => {
       },
       {
         method: "POST",
-        inbound: "/responses",
-        expectedUpstream: "https://api.individual.githubcopilot.com/responses",
-      },
-      {
-        method: "POST",
         inbound: "/v1/messages",
-        expectedUpstream: "https://api.individual.githubcopilot.com/v1/messages",
+        expectedUpstream:
+          "https://api.individual.githubcopilot.com/v1/messages",
       },
       {
         method: "POST",
         inbound: "/messages",
-        expectedUpstream: "https://api.individual.githubcopilot.com/v1/messages",
+        expectedUpstream:
+          "https://api.individual.githubcopilot.com/v1/messages",
+      },
+      {
+        method: "POST",
+        inbound: "/v1/images/generations",
+        expectedUpstream:
+          "https://api.individual.githubcopilot.com/v1/images/generations",
+      },
+      {
+        method: "POST",
+        inbound: "/v1/responses/compact",
+        expectedUpstream:
+          "https://api.individual.githubcopilot.com/responses/compact",
       },
     ]
 
     for (const c of cases) {
-      const res = await app.request(c.inbound, {
+      const res = await requestApp(app, c.inbound, {
         method: c.method,
         headers: {
           Authorization: "Bearer excalibur-local-key",
@@ -211,7 +265,7 @@ describe("createServer passthrough contract", () => {
         }),
         notifyUpstreamAuthFailure: async () => {},
       },
-      fetchImpl: (async () => {
+      fetchImpl: async () => {
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             const encoder = new TextEncoder()
@@ -228,10 +282,10 @@ describe("createServer passthrough contract", () => {
             "x-request-id": "upstream-req-99",
           },
         })
-      }),
+      },
     })
 
-    const res = await app.request("/v1/responses", {
+    const res = await requestApp(app, "/v1/responses", {
       method: "POST",
       headers: {
         "x-api-key": "excalibur-local-key",
@@ -264,7 +318,7 @@ describe("createServer passthrough contract", () => {
           authFailureCount += 1
         },
       },
-      fetchImpl: (async (input) => {
+      fetchImpl: async (input) => {
         const url = String(input)
         if (url.endsWith("/responses")) {
           return new Response(
@@ -282,10 +336,10 @@ describe("createServer passthrough contract", () => {
           status: 400,
           headers: { "content-type": "application/json" },
         })
-      }),
+      },
     })
 
-    const res400 = await app.request("/v1/chat/completions", {
+    const res400 = await requestApp(app, "/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: "Bearer excalibur-local-key" },
       body: "{}",
@@ -294,7 +348,7 @@ describe("createServer passthrough contract", () => {
     expect(await res400.text()).toBe('{"error":"invalid_model"}')
     expect(authFailureCount).toBe(0)
 
-    const res401 = await app.request("/v1/responses", {
+    const res401 = await requestApp(app, "/v1/responses", {
       method: "POST",
       headers: { Authorization: "Bearer excalibur-local-key" },
       body: "{}",
@@ -305,7 +359,7 @@ describe("createServer passthrough contract", () => {
     )
     expect(authFailureCount).toBe(1)
 
-    const res403 = await app.request("/v1/messages", {
+    const res403 = await requestApp(app, "/v1/messages", {
       method: "POST",
       headers: { "x-api-key": "excalibur-local-key" },
       body: "{}",
@@ -328,7 +382,7 @@ describe("createServer passthrough contract", () => {
         }),
         notifyUpstreamAuthFailure: async () => {},
       },
-      fetchImpl: (async (_input, init) => {
+      fetchImpl: async (_input, init) => {
         return await new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener(
             "abort",
@@ -339,11 +393,11 @@ describe("createServer passthrough contract", () => {
             { once: true },
           )
         })
-      }),
+      },
     })
 
     const ac = new AbortController()
-    const pending = app.request("/v1/responses", {
+    const pending = requestApp(app, "/v1/responses", {
       method: "POST",
       headers: { Authorization: "Bearer excalibur-local-key" },
       body: '{"stream":true}',

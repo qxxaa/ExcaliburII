@@ -1,5 +1,3 @@
-import type { Context } from "hono"
-
 import { type AppConfig, copilotUpstreamHeaders } from "./config"
 import type { Logger } from "./logger"
 import type { CopilotCredentials, FetchLike } from "./token"
@@ -21,20 +19,41 @@ const FORWARDED_RESPONSE_HEADERS = [
   "cache-control",
 ] as const
 
+export const resolveUpstreamPath = (pathname: string): string => {
+  if (pathname === "/messages" || pathname.startsWith("/messages/")) {
+    return `/v1${pathname}`
+  }
+  if (pathname === "/images" || pathname.startsWith("/images/")) {
+    return `/v1${pathname}`
+  }
+  if (
+    pathname === "/v1/messages" ||
+    pathname.startsWith("/v1/messages/") ||
+    pathname === "/v1/images" ||
+    pathname.startsWith("/v1/images/")
+  ) {
+    return pathname
+  }
+  if (pathname.startsWith("/v1/")) {
+    return pathname.slice(3)
+  }
+  return pathname
+}
+
 export const forwardToCopilot = async (
-  c: Context,
+  req: Request,
   upstreamPath: string,
+  search: string,
   deps: PassthroughDependencies,
 ): Promise<Response> => {
   const { copilotToken, copilotApiUrl } = deps.tokenManager.getCredentials()
-  const search = new URL(c.req.url).search
   const targetUrl = `${copilotApiUrl}${upstreamPath}${search}`
-  const method = c.req.method
+  const method = req.method
 
   const headers = copilotUpstreamHeaders({
     copilotToken,
     config: deps.config,
-    incomingHeaders: c.req.raw.headers,
+    incomingHeaders: req.headers,
   })
 
   const hasBody = method !== "GET" && method !== "HEAD"
@@ -44,23 +63,23 @@ export const forwardToCopilot = async (
     upstreamResponse = await deps.fetchImpl(targetUrl, {
       method,
       headers,
-      ...(hasBody && c.req.raw.body ? { body: c.req.raw.body } : {}),
-      signal: c.req.raw.signal,
+      ...(hasBody && req.body ? { body: req.body } : {}),
+      signal: req.signal,
     })
   } catch (error) {
-    if (c.req.raw.signal.aborted) {
+    if (req.signal.aborted) {
       return new Response(null, { status: 499 })
     }
     const reason = error instanceof Error ? error.message : String(error)
     deps.logger.error(`Upstream request to ${upstreamPath} failed: ${reason}`)
-    return c.json(
+    return Response.json(
       {
         error: {
           message: "Upstream Copilot request failed",
           type: "upstream_error",
         },
       },
-      502,
+      { status: 502 },
     )
   }
 

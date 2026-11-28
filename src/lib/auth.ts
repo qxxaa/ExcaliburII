@@ -1,5 +1,4 @@
 import { createHash, timingSafeEqual } from "node:crypto"
-import type { MiddlewareHandler } from "hono"
 
 const sha256 = (value: string): Buffer =>
   createHash("sha256").update(value, "utf8").digest()
@@ -31,22 +30,18 @@ const extractCandidateKey = (headers: Headers): string | undefined => {
   return undefined
 }
 
-export const createAuthMiddleware = (
-  getApiKey: () => string,
-): MiddlewareHandler => {
-  return async (c, next) => {
-    const candidate = extractCandidateKey(c.req.raw.headers)
-    if (!verifyApiKey(getApiKey(), candidate)) {
-      return c.json(
-        {
-          error: {
-            message: "Unauthorized",
-            type: "authentication_error",
-          },
-        },
-        401,
-      )
-    }
-    await next()
-  }
-}
+export const isAuthorized = (
+  expectedKey: string,
+  headers: Headers,
+): boolean => verifyApiKey(expectedKey, extractCandidateKey(headers))
+
+export const unauthorizedResponse = (): Response =>
+  Response.json(
+    {
+      error: {
+        message: "Unauthorized",
+        type: "authentication_error",
+      },
+    },
+    { status: 401 },
+  )

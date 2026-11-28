@@ -1,21 +1,22 @@
 # ExcaliburII
 
-Lean, stateless GitHub Copilot passthrough proxy on Bun and Hono.
+Lean, zero-dependency, stateless GitHub Copilot passthrough proxy on Bun.
 
-No protocol translation, no payload mutation, no config files on disk, no SQLite, and no telemetry. Request bodies and SSE responses stream straight through untouched.
+No protocol translation, no payload inspection or mutation, no config files on disk, no SQLite, and no telemetry. Request bodies and SSE responses stream straight through untouched.
 
-## Routes
+## Routing
 
-| Inbound Route | Upstream Copilot Path | Auth |
-|---|---|---|
-| `GET /` | *(local healthcheck)* | Public |
-| `GET /models`, `/v1/models` | `GET /models` | `API_KEY` |
-| `POST /embeddings`, `/v1/embeddings` | `POST /embeddings` | `API_KEY` |
-| `POST /chat/completions`, `/v1/chat/completions` | `POST /chat/completions` | `API_KEY` |
-| `POST /responses`, `/v1/responses` | `POST /responses` | `API_KEY` |
-| `POST /messages`, `/v1/messages` | `POST /v1/messages` | `API_KEY` |
+`GET /` serves an unauthenticated healthcheck (`200 "Server running"`).
 
-Inbound requests authenticate with either `Authorization: Bearer <API_KEY>` or `x-api-key: <API_KEY>`.
+All other paths require `Authorization: Bearer <API_KEY>` or `x-api-key: <API_KEY>` and forward method, query string, headers, and raw body stream straight to the resolved Copilot endpoint with minimal `/v1` path reconciliation:
+
+| Inbound Path | Upstream Copilot Path |
+|---|---|
+| `GET /` | *(local healthcheck)* |
+| `/messages*`, `/v1/messages*` | `/v1/messages*` |
+| `/images*`, `/v1/images*` | `/v1/images*` |
+| `/v1/<path>` *(e.g. `/v1/responses`, `/v1/chat/completions`, `/v1/embeddings`, `/v1/models`)* | `/<path>` |
+| `/<path>` | `/<path>` |
 
 ## Environment Variables
 
@@ -45,4 +46,4 @@ docker run -d \
 
 ## Acknowledgements
 
-Route layout inspired by [ericc-ch/copilot-api](https://github.com/ericc-ch/copilot-api) under the MIT Licence.
+Inspired by [ericc-ch/copilot-api](https://github.com/ericc-ch/copilot-api) under the MIT Licence.
