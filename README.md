@@ -1,14 +1,22 @@
 # ExcaliburII
 
-Lean, zero-dependency, stateless GitHub Copilot passthrough proxy on Bun.
+Deliberately minimal, opinionated, zero-dependency GitHub Copilot passthrough proxy on Bun (~13 KB bundled).
 
-No protocol translation, no payload inspection or mutation, no config files on disk, no SQLite, and no telemetry. Request bodies and SSE responses stream straight through untouched.
+`ExcaliburII` is a blind authentication and streaming pipe - nothing more. There is no protocol translation, no payload inspection or mutation, no config file on disk, no SQLite, no usage tracking, no web portal, and no telemetry.
+
+If you need cross-protocol translation (`Chat Completions` <-> `Responses` <-> `Anthropic Messages`), OAuth token minting, schema/model normalisation, or usage tracking, use **[Excalibur (`qxxaa/excalibur`)](https://github.com/qxxaa/excalibur)** instead.
+
+## Design Assumptions (No Helping Hand)
+
+1. **Bring your own `ghu_*` token:** There is no device-code login or token-minting facility here. You must mint your GitHub user-to-server token (`ghu_*`) elsewhere and pass it via `GH_TOKEN`. Non-`ghu_` tokens are rejected on startup.
+2. **Clients must send valid native requests:** Your client is expected to target the right endpoint and form valid payloads for the model it calls. `ExcaliburII` does not read, repair, normalise, or translate JSON bodies - bytes go upstream untouched, and upstream errors come back untouched.
+3. **Stateless by construction:** All configuration lives in environment variables. The container runs cleanly with a read-only root filesystem (`--read-only`) and zero volumes.
 
 ## Routing
 
-`GET /` serves an unauthenticated healthcheck (`200 "Server running"`).
+`GET /` serves an unauthenticated healthcheck (`200 "Server running"`), omitted from request logs.
 
-All other paths require `Authorization: Bearer <API_KEY>` or `x-api-key: <API_KEY>` and forward method, query string, headers, and raw body stream straight to the resolved Copilot endpoint with minimal `/v1` path reconciliation:
+All other paths require `Authorization: Bearer <API_KEY>` or `x-api-key: <API_KEY>` and forward method, query string, allowed caller headers, and raw body stream straight to the auto-detected Copilot host:
 
 | Inbound Path | Upstream Copilot Path |
 |---|---|
@@ -30,7 +38,7 @@ All other paths require `Authorization: Bearer <API_KEY>` or `x-api-key: <API_KE
 | `LOG_LEVEL` | No | `info` | `silent` \| `error` \| `info` \| `debug` |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | No | - | Consumed natively by Bun `fetch` |
 
-The upstream Copilot host (`individual`, `business`, or `enterprise`) is auto-detected directly from the `/copilot_internal/v2/token` exchange response.
+The upstream Copilot host (`individual`, `business`, or `enterprise`) is auto-detected from GitHub's `/copilot_internal/v2/token` response and refreshed in the background before expiry.
 
 ## Quick Start
 
