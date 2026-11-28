@@ -52,6 +52,6 @@ docker run -d \
   ghcr.io/qxxaa/excaliburii:latest
 ```
 
-## Acknowledgements
+## Licence
 
-Inspired by [ericc-ch/copilot-api](https://github.com/ericc-ch/copilot-api) under the MIT Licence.
+[MIT](./LICENSE) - do whatever you want with it, though I don't recommend adding more features since other proxies already do that very well. PRs for bug fixes are always welcome.
